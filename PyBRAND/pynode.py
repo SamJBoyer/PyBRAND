@@ -3,7 +3,6 @@ import argparse
 import signal
 import json
 import sys
-import os
 from . import pynode_tools as PNT
 import redis
 import builtins
@@ -12,7 +11,6 @@ import traceback
 
 class BRANDNode():
     def __init__(self):
-
         # parse input arguments
         parser = argparse.ArgumentParser()
         parser.add_argument('-n', '--nickname', type=str, required=True, default='node')
@@ -28,25 +26,35 @@ class BRANDNode():
 
         # initialize parameters
         self.supergraph_id = '0-0'
-        self.__stream_ids = {}
         self.parameters = self.get_parameters()
 
-    
+        self.__stream_heads__ = {}  # dictionary to track the latest read entry id for each stream
+        self.__precision_heads__ = {}  # dictionary to track the latest read entry id for each precision stream
+        self.__cached_dtypes__ = {}  # cache for dtypes to avoid redundant lookups
+        
 
         signal.signal(signal.SIGTERM, self.terminate)
 
         #silence all print statements based on silence parameters. I lowkey think this might be a bad feature
         self.silence = self.parameters.get('silence', False)
         print(f"[{self.NAME}] Silence: {self.silence}")
+        '''
         builtins._original_print = builtins.print
         def custom_print(*args, **kwargs):
             if not self.silence:
                 builtins._original_print(*args, **kwargs)
         builtins.print = custom_print
+        '''
 
-        #print the pid to stream for process tracking
-        self.realtime_database.xadd("pid_stream", {self.NAME: os.getpid()})
-
+        if not self.persistant_database.exists("SCRIPTS"):
+            #throw error
+            print(f"[{self.NAME}] Error: SCRIPTS not found in Redis. Please set them up.")
+            pass
+        else:
+            sha1_dict = self.persistant_database.hgetall("SCRIPTS")
+            self.pradd = sha1_dict.get(b"PRADD")
+            self.prange_sha1_hash = sha1_dict.get(b"PRANGE")
+            self.prevrange_sha1_hash = sha1_dict.get(b"PREVRANGE")
 
     def connect_to_redis(self, **kwargs):
         """
@@ -70,58 +78,47 @@ class BRANDNode():
             print(f"[{self.NAME}] Error with Redis connection, check again: {e}")
             sys.exit(1)
 
-        initial_data = {
-            'code': 0,
-            'status': 'initialized',
-        }
-        r_temp.xadd(self.NAME + '_state', initial_data)
-
         return r_temp, r_pers
 
-    # check to see that the inputed dtype is a valid numpy dtype by making a test array and catching any errors
+    def precision_add(self, name:str, timestamp:float, value):
+        self.realtime_database.evalsha(self.pradd, 1, name, timestamp, value)
+    
+    def precision_query(self, name:str, start:float, stop:float):
+        return self.realtime_database.evalsha(self.prange_sha1_hash, 1, name, start, stop)
 
-    # dtype is always a string. not a dict of dtypes because dicts can not be converted to binary and then serialized
-
-    # we need to change the payloading system because pickled dictionaries are not shareable across different languages
-    '''
-    what type of data is actually allowed? arraylikes, strings, numbers, and dictionaries that are serializeable in json
-    arraylikes and strings have the encoding code for their dtype. dictionaries and strings have the encoding type serial
-    maybe give a special status to armature structure for easy serialization
-    only special values are "serial" and "armature" 
-
-    '''
-
-    def init_stream(self, stream_name, dtype: str):
+    def get_unique_top(self, name:str):
         """
-        you should always do this as best practise. makes a stream named {stream_name}_init with the dype details 
+        gets the unique top value from the stream. this is used to get the latest entry in the stream. 
         """
-        PNT.init_stream(self.realtime_database, stream_name, dtype)
+        reply = self.realtime_database.evalsha(self.prevrange_sha1_hash, 1, name, 0, 0) #needs to have a with scores arg to work
+        #maybe all of them should have a with scores arg
 
-    def get_stream_init(self, stream_name):
-        """
-        gets the full stream init entry
-        """
-        return PNT.get_stream_init(self.realtime_database, stream_name)
 
-    def get_stream_dtype(self, stream_name):
+    def set_stream_dtypes(self, stream_name:str, dtype:dict):
+        """
+        you should always do this as best practise. makes a hash named {stream_name}_init with the dype details 
+        """
+        PNT.set_stream_dtypes(self.persistant_database, self.__stream_heads__, stream_name, dtype)
+
+    def get_stream_dtyps(self, stream_name):
         """
         gets just the dtype from the stream init 
         """
-        return PNT.get_stream_dtype(self.realtime_database, stream_name)
+        return PNT.get_stream_dtypes(self.persistant_database, stream_name)
 
     # get the latest enread entry from the redis stream
-    def read_latest(self, stream_name):
+    def read_latest(self, stream_name:str):
         """
         reads the latest entry from the stream. won't read duplicates and will return null instead 
         """
-        return PNT.read_latest(self.realtime_database, stream_name, self.__stream_ids)
+        return PNT.read_latest(self.realtime_database, stream_name, self.__stream_heads__)
 
     # take a series of stream entries and decode them into kvps with the time stamp as index 1 and the value dictionary as index 2 
-    def decode(self, redis_entries, stream_name = None, dtype = None):
+    def decode(self, redis_entries:list, stream_name = None, dtype = None):
         """
         decodes the stream entries into a list of dictionaries using the stream init or the provided dtype. 
         """
-        return PNT.decode(self.realtime_database, redis_entries, stream_name, dtype)
+        return PNT.decode(self.persistant_database, redis_entries, stream_name, dtype)
 
     def encode_from_dtype(self, data, dtype):
         """
@@ -129,13 +126,16 @@ class BRANDNode():
         """
         PNT.encode_from_dtype(data, dtype)
 
-    def add_to_stream(self, stream_name: str, data, dtype=None):
+    def group_encode(self, stream_name: str, data:dict, dtype=None):
         """
-        encodes the data and adds it to the redis stream
+        use the stream dtypes or a dtype dict to encode a dictionary of data
         """
-        PNT.add_to_stream(self.realtime_database, stream_name, data, dtype)
+        PNT.group_encode(self.persistant_database, stream_name, self.__cached_dtypes__, data, dtype)
 
     def get_parameters(self):
+        if not self.persistant_database.exists("PARAMETERS"):
+            print(f"[{self.NAME}] Parameters not found in Redis. Please set them up.")
+            return None
         return json.loads(self.persistant_database.hget("PARAMETERS", self.NAME).decode())
 
     #run the function. override with caution because the logic to capture the error trace is implemented here
