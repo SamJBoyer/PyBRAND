@@ -36,7 +36,11 @@ class BRANDNode():
         signal.signal(signal.SIGTERM, self.terminate)
 
         #silence all print statements based on silence parameters. I lowkey think this might be a bad feature
-        self.silence = self.parameters.get('silence', False)
+        if self.parameters is not None:
+            self.silence = self.parameters.get('silence', False)
+        else:
+            self.silence = False
+            
         print(f"[{self.NAME}] Silence: {self.silence}")
         '''
         builtins._original_print = builtins.print
@@ -96,22 +100,27 @@ class BRANDNode():
 
     def set_stream_dtypes(self, stream_name:str, dtype:dict):
         """
-        you should always do this as best practise. makes a hash named {stream_name}_init with the dype details 
+        store the encoding dtypes for a stream in the persistant database. used for easier encoding and decoding. 
+        creates hastable named {stream_name}_init with the dype details 
         """
-        PNT.set_stream_dtypes(self.persistant_database, self.__stream_heads__, stream_name, dtype)
+        PNT.__set_stream_dtypes__(self.persistant_database, self.__stream_heads__, stream_name, dtype)
 
-    def get_stream_dtyps(self, stream_name):
+    def get_stream_dtypes(self, stream_name:str):
         """
-        gets just the dtype from the stream init 
+        tries to get the dtypes of the stream from the cache, then the persistant database
         """
-        return PNT.get_stream_dtypes(self.persistant_database, stream_name)
+        if stream_name not in self.__cached_dtypes__:
+            return PNT.__get_stream_dtypes__(self.persistant_database, stream_name)
+        else:
+            return self.__cached_dtypes__[stream_name]
+
 
     # get the latest enread entry from the redis stream
     def read_latest(self, stream_name:str):
         """
         reads the latest entry from the stream. won't read duplicates and will return null instead 
         """
-        return PNT.read_latest(self.realtime_database, stream_name, self.__stream_heads__)
+        return PNT.__read_latest__(self.realtime_database, stream_name, self.__stream_heads__)
 
     # take a series of stream entries and decode them into kvps with the time stamp as index 1 and the value dictionary as index 2 
     def decode(self, redis_entries:list, stream_name = None, dtype = None):
@@ -133,13 +142,22 @@ class BRANDNode():
         PNT.group_encode(self.persistant_database, stream_name, self.__cached_dtypes__, data, dtype)
 
     def get_parameters(self):
+        """
+        gets the node parameters from the persistant database. 
+        """
         if not self.persistant_database.exists("PARAMETERS"):
+            print(f"[{self.NAME}] Parameters not found in Redis. Please set them up.")
+            return None
+
+        if self.persistant_database.hget("PARAMETERS", self.NAME) is None:
             print(f"[{self.NAME}] Parameters not found in Redis. Please set them up.")
             return None
         return json.loads(self.persistant_database.hget("PARAMETERS", self.NAME).decode())
 
-    #run the function. override with caution because the logic to capture the error trace is implemented here
     def run(self):
+        """
+        runs the node. this function can be overridden by the user, but be sure to implement the error tracking logic.
+        """
         try:
             while True:
                 self.work()
@@ -150,6 +168,9 @@ class BRANDNode():
             self.realtime_database.xadd("error_stream", {self.NAME: error})
 
     def work(self):
+        """
+        meant to be overridden by the user. this is the main loop that will be run by the node. 
+        """
         pass
 
     # meant to be overridden 

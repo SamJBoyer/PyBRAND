@@ -27,13 +27,15 @@ INIT_FIELD = "STREAM_DTYPES"
 class WarningError(Exception):
     pass 
 
+# stream heads should be a dict of dicts, where key is the stream name and the dict is a dictionary where the key is the redis key name, and the value is the dtype 
 
 #MUST TAKE STREAM IDS AS A PARAM AND UPDATE IT. SHOULDN'T BE EXPODED TO THE NODE END WRAPPER BUT NEEDED HERE
-def set_stream_dtypes(persistant_database:StrictRedis, stream_heads:dict, stream_name:str, info:dict):
+def __set_stream_dtypes__(persistant_database:StrictRedis, stream_heads:dict, stream_name:str, info:dict):
     """
     places a stream init into the persistent database that will contain a dictionary of dtypes for the stream
     """
     #check to see if an init stream already exists for this stream
+    
     init_name = f"{stream_name}_init"
     for key, value in info.items():
         if PAT.is_supported(value) is False:
@@ -42,7 +44,7 @@ def set_stream_dtypes(persistant_database:StrictRedis, stream_heads:dict, stream
     stream_heads[init_name] = json_data
     persistant_database.hset(INIT_FIELD, init_name, json_data)
 
-def get_stream_dtypes(persistant_database:StrictRedis, stream_name:str, dtype_cache:dict):
+def __get_stream_dtypes__(persistant_database:StrictRedis, stream_name:str, dtype_cache:dict):
     """
     get the stream dtypes as a dictionary. this will be cached in the pynode for quick access
     """
@@ -55,7 +57,7 @@ def get_stream_dtypes(persistant_database:StrictRedis, stream_name:str, dtype_ca
     raise KeyError(f"stream {stream_name} does not have a stream init entry in the persistent database. did you forget to set it?")
 
 #ALSO NEEDS TO RECIEVE THE HEAD IDS AND UPDATE THEM 
-def read_latest(realtime_database:StrictRedis, stream_name:str, stream_heads:dict):
+def __read_latest__(realtime_database:StrictRedis, stream_name:str, stream_heads:dict):
     """
     reads the latest entry from the stream. won't read duplicates and will return null instead
     """
