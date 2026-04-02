@@ -1,6 +1,8 @@
 README.md
 setup.py
 PyBRAND/__init__.py
+PyBRAND/luatest.py
+PyBRAND/pyderivative.py
 PyBRAND/pynode.py
 PyBRAND/pynode_tools.py
 PyBRAND.egg-info/PKG-INFO

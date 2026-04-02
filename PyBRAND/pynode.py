@@ -32,9 +32,6 @@ class BRANDNode():
         self.__precision_heads__ = {}  # dictionary to track the latest read entry id for each precision stream
         self.__cached_dtypes__ = {}  # cache for dtypes to avoid redundant lookups
         
-
-        signal.signal(signal.SIGTERM, self.terminate)
-
         #silence all print statements based on silence parameters. I lowkey think this might be a bad feature
         if self.parameters is not None:
             self.silence = self.parameters.get('silence', False)
@@ -114,7 +111,6 @@ class BRANDNode():
         else:
             return self.__cached_dtypes__[stream_name]
 
-
     # get the latest enread entry from the redis stream
     def read_latest(self, stream_name:str):
         """
@@ -145,14 +141,12 @@ class BRANDNode():
         """
         gets the node parameters from the persistant database. 
         """
-        if not self.persistant_database.exists("PARAMETERS"):
+        if not self.persistant_database.exists(f"PARAMETERS_{self.NAME}"):
             print(f"[{self.NAME}] Parameters not found in Redis. Please set them up.")
             return None
-
-        if self.persistant_database.hget("PARAMETERS", self.NAME) is None:
-            print(f"[{self.NAME}] Parameters not found in Redis. Please set them up.")
-            return None
-        return json.loads(self.persistant_database.hget("PARAMETERS", self.NAME).decode())
+        else:
+            dict = self.persistant_database.hgetall(f"PARAMETERS_{self.NAME}")
+            return {k.decode(): v.decode() for k, v in dict.items()}
 
     def run(self):
         """
@@ -173,12 +167,6 @@ class BRANDNode():
         """
         pass
 
-    # meant to be overridden 
-    def terminate(self, sig, frame):
-        #logging.info('SIGINT received, Exiting')
-        self.realtime_database.close()
-        # self.sock.close()
-        sys.exit(0)
 
     def cleanup(self):
         # Does whatever cleanup is required for when a SIGINT is caught
